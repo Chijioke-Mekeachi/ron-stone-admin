@@ -26,7 +26,13 @@ import {
   ChevronRight,
   AlertCircle,
   Key,
-  Lock
+  Lock,
+  Check,
+  X as XIcon,
+  UserCheck,
+  UserX,
+  ToggleLeft,
+  ToggleRight
 } from 'lucide-react';
 
 // Initialize Supabase client with service role for admin access
@@ -56,6 +62,7 @@ interface UserProfile {
   employment: any;
   identification: any;
   transaction_pin: string;
+  is_active: boolean; // Added this field
 }
 
 interface Transaction {
@@ -132,6 +139,8 @@ export default function AdminDashboard() {
   // Stats
   const [stats, setStats] = useState({
     totalUsers: 0,
+    activeUsers: 0,
+    suspendedUsers: 0,
     totalBalance: 0,
     totalTransactions: 0,
     pendingTransactions: 0,
@@ -181,21 +190,22 @@ export default function AdminDashboard() {
         .select('*')
         .order('created_at', { ascending: false });
 
-      if (usersData) setUsers(usersData as UserProfile[]);
-      if (transactionsData) setTransactions(transactionsData as Transaction[]);
-      if (cardsData) setCards(cardsData as Card[]);
-      if (savingsData) setSavingsGoals(savingsData as SavingsGoal[]);
-      if (notificationsData) setNotifications(notificationsData as Notification[]);
-
-      // Calculate stats
       if (usersData) {
+        setUsers(usersData as UserProfile[]);
+        
+        // Calculate user stats
+        const activeUsers = usersData.filter((user: UserProfile) => user.is_active).length;
+        const suspendedUsers = usersData.filter((user: UserProfile) => !user.is_active).length;
         const totalBalance = usersData.reduce((sum: number, user: UserProfile) => sum + (user.balance || 0), 0);
+        
         const activeCards = cardsData?.filter((card: Card) => card.status === 'active').length || 0;
         const frozenCards = cardsData?.filter((card: Card) => card.status === 'frozen').length || 0;
         const pendingTransactions = transactionsData?.filter((t: Transaction) => t.status === 'pending').length || 0;
 
         setStats({
           totalUsers: usersData.length,
+          activeUsers,
+          suspendedUsers,
           totalBalance,
           totalTransactions: transactionsData?.length || 0,
           pendingTransactions,
@@ -203,6 +213,12 @@ export default function AdminDashboard() {
           frozenCards,
         });
       }
+      
+      if (transactionsData) setTransactions(transactionsData as Transaction[]);
+      if (cardsData) setCards(cardsData as Card[]);
+      if (savingsData) setSavingsGoals(savingsData as SavingsGoal[]);
+      if (notificationsData) setNotifications(notificationsData as Notification[]);
+
     } catch (error) {
       console.error('Error fetching data:', error);
     } finally {
@@ -359,6 +375,35 @@ export default function AdminDashboard() {
     }
   };
 
+  const handleUserStatusToggle = async (userId: string, currentStatus: boolean) => {
+    try {
+      const newStatus = !currentStatus;
+      const statusText = newStatus ? 'activated' : 'suspended';
+      
+      if (!confirm(`Are you sure you want to ${statusText} this user?`)) return;
+      
+      const { error } = await supabase
+        .from('profiles')
+        .update({ is_active: newStatus, updated_at: new Date().toISOString() })
+        .eq('id', userId);
+
+      if (error) throw error;
+
+      // Send notification to user
+      await supabase.from('notifications').insert({
+        user_id: userId,
+        title: `Account ${statusText.charAt(0).toUpperCase() + statusText.slice(1)}`,
+        message: `Your account has been ${statusText} by the administrator. ${!newStatus ? 'Please contact support for more information.' : ''}`,
+        type: 'account',
+        read: false
+      });
+
+      await fetchAllData();
+    } catch (error) {
+      console.error('Error updating user status:', error);
+    }
+  };
+
   const getFilteredData = (): DataType[] => {
     let data: DataType[] = [];
     
@@ -432,6 +477,7 @@ export default function AdminDashboard() {
                 <tr>
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">User</th>
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Account</th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Balance</th>
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Phone</th>
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Created</th>
@@ -492,6 +538,28 @@ export default function AdminDashboard() {
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap">
                         <div className="text-sm text-gray-900">{user.account_number}</div>
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <button
+                          onClick={() => handleUserStatusToggle(user.id, user.is_active)}
+                          className={`flex items-center px-3 py-1 rounded-full text-xs font-semibold ${
+                            user.is_active
+                              ? 'bg-green-100 text-green-800 hover:bg-green-200'
+                              : 'bg-red-100 text-red-800 hover:bg-red-200'
+                          }`}
+                        >
+                          {user.is_active ? (
+                            <>
+                              <UserCheck className="h-3 w-3 mr-1" />
+                              Active
+                            </>
+                          ) : (
+                            <>
+                              <UserX className="h-3 w-3 mr-1" />
+                              Suspended
+                            </>
+                          )}
+                        </button>
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap">
                         <div className="text-sm font-semibold text-gray-900">
@@ -843,6 +911,36 @@ export default function AdminDashboard() {
     { key: 'notifications', label: 'Notifications', icon: Shield }
   ];
 
+  const handleBulkUserAction = async (action: 'activate' | 'suspend') => {
+    if (!confirm(`Are you sure you want to ${action} all users?`)) return;
+    
+    try {
+      const { error } = await supabase
+        .from('profiles')
+        .update({ 
+          is_active: action === 'activate',
+          updated_at: new Date().toISOString()
+        });
+
+      if (error) throw error;
+
+      // Create notifications for all users
+      const notificationsToInsert = users.map(user => ({
+        user_id: user.id,
+        title: `Account ${action === 'activate' ? 'Activated' : 'Suspended'}`,
+        message: `Your account has been ${action === 'activate' ? 'activated' : 'suspended'} by the administrator. ${action === 'suspend' ? 'Please contact support for more information.' : ''}`,
+        type: 'account',
+        read: false
+      }));
+
+      await supabase.from('notifications').insert(notificationsToInsert);
+
+      await fetchAllData();
+    } catch (error) {
+      console.error(`Error ${action}ing all users:`, error);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-gray-100">
       {/* Header */}
@@ -888,6 +986,16 @@ export default function AdminDashboard() {
                 <dl>
                   <dt className="text-sm font-medium text-gray-500 truncate">Total Users</dt>
                   <dd className="text-lg font-semibold text-gray-900">{stats.totalUsers}</dd>
+                  <dd className="text-sm flex items-center space-x-2 mt-1">
+                    <span className="text-green-600 flex items-center">
+                      <UserCheck className="h-3 w-3 mr-1" />
+                      {stats.activeUsers} active
+                    </span>
+                    <span className="text-red-600 flex items-center">
+                      <UserX className="h-3 w-3 mr-1" />
+                      {stats.suspendedUsers} suspended
+                    </span>
+                  </dd>
                 </dl>
               </div>
             </div>
@@ -937,6 +1045,36 @@ export default function AdminDashboard() {
             </div>
           </div>
         </div>
+
+        {/* Bulk Actions for Users */}
+        {activeTab === 'users' && (
+          <div className="mb-6">
+            <div className="bg-white rounded-lg shadow p-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-lg font-medium text-gray-900">User Management</h3>
+                  <p className="text-sm text-gray-500">Bulk actions for user accounts</p>
+                </div>
+                <div className="flex space-x-3">
+                  <button
+                    onClick={() => handleBulkUserAction('activate')}
+                    className="inline-flex items-center px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-green-600 hover:bg-green-700"
+                  >
+                    <UserCheck className="h-4 w-4 mr-2" />
+                    Activate All
+                  </button>
+                  <button
+                    onClick={() => handleBulkUserAction('suspend')}
+                    className="inline-flex items-center px-4 py-2 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-red-600 hover:bg-red-700"
+                  >
+                    <UserX className="h-4 w-4 mr-2" />
+                    Suspend All
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Tabs */}
         <div className="bg-white rounded-lg shadow">
@@ -1140,13 +1278,33 @@ export default function AdminDashboard() {
                 </p>
               </div>
             </div>
+            <div className="mt-6 grid grid-cols-2 gap-4">
+              <div className="p-4 bg-green-50 border border-green-200 rounded-md">
+                <div className="flex items-center">
+                  <UserCheck className="h-5 w-5 text-green-600 mr-2" />
+                  <div>
+                    <p className="text-sm font-medium text-green-800">Active Users</p>
+                    <p className="text-2xl font-bold text-green-900">{stats.activeUsers}</p>
+                  </div>
+                </div>
+              </div>
+              <div className="p-4 bg-red-50 border border-red-200 rounded-md">
+                <div className="flex items-center">
+                  <UserX className="h-5 w-5 text-red-600 mr-2" />
+                  <div>
+                    <p className="text-sm font-medium text-red-800">Suspended Users</p>
+                    <p className="text-2xl font-bold text-red-900">{stats.suspendedUsers}</p>
+                  </div>
+                </div>
+              </div>
+            </div>
             <div className="mt-6 p-4 bg-yellow-50 border border-yellow-200 rounded-md">
               <div className="flex">
                 <div className="flex-shrink-0">
                   <Lock className="h-5 w-5 text-yellow-400" />
                 </div>
                 <div className="ml-3">
-                  <h3 className="text-sm font-medium text-yellow-800">Security Notice</h3                  >
+                  <h3 className="text-sm font-medium text-yellow-800">Security Notice</h3>
                   <div className="mt-2 text-sm text-yellow-700">
                     <p>
                       This admin panel uses service role keys. Ensure this page is protected
